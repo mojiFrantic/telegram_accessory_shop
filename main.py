@@ -1,6 +1,7 @@
 import asyncio
 import os
 
+from aiogram.exceptions import TelegramForbiddenError
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
@@ -10,20 +11,39 @@ from dotenv import load_dotenv
 from aiogram.client.session.aiohttp import AiohttpSession
 from database import (
     init_db, seed_products, get_products_by_category,
-    add_to_cart, get_cart, clear_cart, remove_from_cart, create_order,
+    add_to_cart, get_cart, clear_cart, remove_from_cart,
+    create_order, get_orders, get_order, set_order_status,
+    STATUSES,
 )
-from keyboards import CATEGORIES, main_menu_kb, product_kb, cart_kb
+from keyboards import (
+    CATEGORIES, main_menu_kb, product_kb, cart_kb, admin_menu_kb,
+    orders_list_kb, order_manage_kb,
+)
 
 
 
 load_dotenv()
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+is_admin = F.from_user.id == ADMIN_ID
 PROXY_URL = os.getenv("PROXY_URL")
 
 session = AiohttpSession(proxy=PROXY_URL) if PROXY_URL else None
 bot = Bot(token=BOT_TOKEN, session=session)
 dp = Dispatcher()
+
+
+def format_order(order, items):
+    lines = "\n".join(
+        f"• {i.product_name} × {i.quantity} = {i.price * i.quantity:,} تومان"
+        for i in items
+    )
+    return (
+        f"📦 سفارش #{order.id}\n"
+        f"وضعیت: {STATUSES[order.status]}\n\n"
+        f"👤 {order.name}\n📞 {order.phone}\n📍 {order.address}\n\n"
+        f"{lines}\n\n💰 جمع کل: {order.total:,} تومان"
+    )
 
 
 class OrderForm(StatesGroup):
@@ -180,6 +200,70 @@ async def clear_user_cart(callback: CallbackQuery):
     await clear_cart(callback.from_user.id)
     await callback.message.answer("سبد خرید خالی شد 🗑")
     await callback.answer()
+
+
+@dp.message(Command("admin"), is_admin)
+async def admin_panel(message: Message):
+    await message.answer("پنل مدیریت 🛠", reply_markup=admin_menu_kb())
+
+
+@dp.callback_query(F.data.startswith("orders:"), is_admin)
+async def list_orders(callback: CallbackQuery):
+    status = callback.data.split(":")[1]
+    orders = await get_orders(None if status == "all" else status)
+
+    if not orders:
+        await callback.answer("سفارشی وجود ندارد", show_alert=True)
+        return
+
+    await callback.message.answer("سفارش‌ها:", reply_markup=orders_list_kb(orders))
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("order:"), is_admin)
+async def view_order(callback: CallbackQuery):
+    order_id = int(callback.data.split(":")[1])
+    result = await get_order(order_id)
+    if result is None:
+        await callback.answer("سفارش پیدا نشد", show_alert=True)
+        return
+
+    order, items = result
+    await callback.message.edit_text(
+        format_order(order, items), reply_markup=order_manage_kb(order.id)
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("ostatus:"), is_admin)
+async def change_status(callback: CallbackQuery):
+    _, order_id, status = callback.data.split(":")
+    order_id = int(order_id)
+
+    result = await get_order(order_id)
+    if result is None or status not in STATUSES:
+        await callback.answer("خطا", show_alert=True)
+        return
+    if result[0].status == status:
+        await callback.answer("این وضعیت از قبل ثبت شده")
+        return
+
+    order = await set_order_status(order_id, status)
+
+    try:
+        await bot.send_message(
+            order.user_id,
+            f"وضعیت سفارش #{order.id} شما تغییر کرد:\n{STATUSES[status]}",
+        )
+    except TelegramForbiddenError:
+        await callback.message.answer("⚠️ مشتری ربات رو بلاک کرده؛ پیام نرسید.")
+
+    order, items = await get_order(order_id)
+    await callback.message.edit_text(
+        format_order(order, items), reply_markup=order_manage_kb(order.id)
+    )
+    await callback.answer("وضعیت تغییر کرد ✅")
+
 
 if __name__ == "__main__":
     asyncio.run(main())

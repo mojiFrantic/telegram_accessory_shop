@@ -4,6 +4,15 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from datetime import datetime
 
 
+STATUSES = {
+    "pending": "⏳ در انتظار",
+    "paid": "💳 پرداخت شده",
+    "shipped": "📦 ارسال شد",
+    "done": "✅ تحویل شد",
+    "canceled": "❌ لغو شده",
+}
+
+
 engine = create_async_engine("sqlite+aiosqlite:///shop.db")
 async_session = async_sessionmaker(engine, expire_on_commit=False)
 
@@ -168,3 +177,32 @@ async def create_order(user_id: int, name: str, phone: str, address: str):
 
         await session.commit()
         return order, items
+
+
+async def get_orders(status: str | None = None, limit: int = 10):
+    async with async_session() as session:
+        query = select(Order).order_by(Order.id.desc()).limit(limit)
+        if status:
+            query = query.where(Order.status == status)
+        return list(await session.scalars(query))
+
+
+async def get_order(order_id: int):
+    async with async_session() as session:
+        order = await session.get(Order, order_id)
+        if not order:
+            return None
+        items = await session.scalars(
+            select(OrderItem).where(OrderItem.order_id == order_id)
+        )
+        return order, list(items)
+
+
+async def set_order_status(order_id: int, status: str):
+    async with async_session() as session:
+        order = await session.get(Order, order_id)
+        if not order:
+            return None
+        order.status = status
+        await session.commit()
+        return order
