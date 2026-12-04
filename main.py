@@ -102,7 +102,8 @@ async def get_address(message: Message, state: FSMContext):
 
 
 @dp.message(CommandStart())
-async def cmd_start(message: Message):
+async def cmd_start(message: Message, state: FSMContext):
+    await state.clear()
     await message.answer(
         "سلام! به فروشگاه اکسسوری خوش اومدی 💍\nیه دسته رو انتخاب کن:",
         reply_markup=main_menu_kb(),
