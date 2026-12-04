@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import ForeignKey, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -19,6 +19,15 @@ class Product(Base):
     price: Mapped[int]
     description: Mapped[str]
     photo: Mapped[str]
+
+
+class CartItem(Base):
+    __tablename__ = "cart_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int]
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    quantity: Mapped[int] = mapped_column(default=1)
 
 
 async def init_db():
@@ -53,3 +62,38 @@ async def get_products_by_category(category: str):
             select(Product).where(Product.category == category)
         )
         return list(result)
+
+
+async def add_to_cart(user_id: int, product_id: int):
+    async with async_session() as session:
+        item = await session.scalar(
+            select(CartItem).where(
+                CartItem.user_id == user_id,
+                CartItem.product_id == product_id,
+            )
+        )
+        if item:
+            item.quantity += 1
+        else:
+            session.add(CartItem(user_id=user_id, product_id=product_id))
+        await session.commit()
+
+
+async def get_cart(user_id: int):
+    async with async_session() as session:
+        result = await session.execute(
+            select(CartItem, Product)
+            .join(Product, CartItem.product_id == Product.id)
+            .where(CartItem.user_id == user_id)
+        )
+        return result.all()
+
+
+async def clear_cart(user_id: int):
+    async with async_session() as session:
+        items = await session.scalars(
+            select(CartItem).where(CartItem.user_id == user_id)
+        )
+        for item in items:
+            await session.delete(item)
+        await session.commit()

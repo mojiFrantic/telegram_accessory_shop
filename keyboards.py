@@ -16,3 +16,17 @@ def main_menu_kb():
     builder.button(text="🛒 سبد خرید", callback_data="cart")
     builder.adjust(2)
     return builder.as_markup()
+
+
+def product_kb(product_id: int):
+    builder = InlineKeyboardBuilder()
+    builder.button(text="➕ افزودن به سبد", callback_data=f"add:{product_id}")
+    return builder.as_markup()
+
+
+def cart_kb():
+    builder = InlineKeyboardBuilder()
+    builder.button(text="🗑 خالی کردن سبد", callback_data="clear_cart")
+    builder.button(text="✅ ثبت سفارش", callback_data="checkout")
+    builder.adjust(1)
+    return builder.as_markup()

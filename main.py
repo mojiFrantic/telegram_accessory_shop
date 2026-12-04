@@ -6,8 +6,13 @@ from aiogram.filters import CommandStart
 from aiogram.types import Message, CallbackQuery
 from dotenv import load_dotenv
 from aiogram.client.session.aiohttp import AiohttpSession
-from keyboards import CATEGORIES, main_menu_kb
-from database import init_db, seed_products, get_products_by_category
+from database import (
+    init_db, seed_products, get_products_by_category,
+    add_to_cart, get_cart, clear_cart,
+)
+from keyboards import CATEGORIES, main_menu_kb, product_kb, cart_kb
+
+
 
 load_dotenv()
 BOT_TOKEN = os.getenv("BOT_TOKEN")
@@ -39,14 +44,30 @@ async def show_category(callback: CallbackQuery):
         await callback.message.answer_photo(
             photo=p.photo,
             caption=f"{p.name}\n\n{p.description}\n\n💰 قیمت: {p.price:,} تومان",
+            reply_markup=product_kb(p.id),
         )
     await callback.answer()
 
-@dp.callback_query(F.data=="cart")
+@dp.callback_query(F.data == "cart")
 async def show_cart(callback: CallbackQuery):
-    await callback.message.answer(
-        "سبد خرید شما خالی است"
-    )
+    items = await get_cart(callback.from_user.id)
+
+    if not items:
+        await callback.message.answer("سبد خرید شما خالی است")
+        await callback.answer()
+        return
+
+    lines = []
+    total = 0
+    for item, product in items:
+        subtotal = product.price * item.quantity
+        total += subtotal
+        lines.append(f"• {product.name} × {item.quantity} = {subtotal:,} تومان")
+
+    text = "🛒 سبد خرید شما:\n\n" + "\n".join(lines)
+    text += f"\n\n💰 جمع کل: {total:,} تومان"
+
+    await callback.message.answer(text, reply_markup=cart_kb())
     await callback.answer()
 
 async def main():
@@ -54,6 +75,19 @@ async def main():
     await seed_products()
     await dp.start_polling(bot)
 
+
+@dp.callback_query(F.data.startswith("add:"))
+async def add_item(callback: CallbackQuery):
+    product_id = int(callback.data.split(":")[1])
+    await add_to_cart(callback.from_user.id, product_id)
+    await callback.answer("به سبد خرید اضافه شد ✅")
+
+
+@dp.callback_query(F.data == "clear_cart")
+async def clear_user_cart(callback: CallbackQuery):
+    await clear_cart(callback.from_user.id)
+    await callback.message.answer("سبد خرید خالی شد 🗑")
+    await callback.answer()
 
 if __name__ == "__main__":
     asyncio.run(main())
