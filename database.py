@@ -97,3 +97,20 @@ async def clear_cart(user_id: int):
         for item in items:
             await session.delete(item)
         await session.commit()
+
+
+async def remove_from_cart(user_id: int, product_id: int):
+    async with async_session() as session:
+        item = await session.scalar(
+            select(CartItem).where(
+                CartItem.user_id == user_id,
+                CartItem.product_id == product_id,
+            )
+        )
+        if not item:
+            return
+        if item.quantity > 1:
+            item.quantity -= 1
+        else:
+            await session.delete(item)
+        await session.commit()
