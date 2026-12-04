@@ -1,6 +1,8 @@
 from sqlalchemy import ForeignKey, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from datetime import datetime
+
 
 engine = create_async_engine("sqlite+aiosqlite:///shop.db")
 async_session = async_sessionmaker(engine, expire_on_commit=False)
@@ -28,6 +30,29 @@ class CartItem(Base):
     user_id: Mapped[int]
     product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
     quantity: Mapped[int] = mapped_column(default=1)
+
+
+class Order(Base):
+    __tablename__ = "orders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int]
+    name: Mapped[str]
+    phone: Mapped[str]
+    address: Mapped[str]
+    total: Mapped[int]
+    status: Mapped[str] = mapped_column(default="pending")
+    created_at: Mapped[datetime] = mapped_column(default=datetime.now)
+
+
+class OrderItem(Base):
+    __tablename__ = "order_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"))
+    product_name: Mapped[str]
+    price: Mapped[int]
+    quantity: Mapped[int]
 
 
 async def init_db():
@@ -114,3 +139,32 @@ async def remove_from_cart(user_id: int, product_id: int):
         else:
             await session.delete(item)
         await session.commit()
+
+
+async def create_order(user_id: int, name: str, phone: str, address: str):
+    async with async_session() as session:
+        rows = (await session.execute(
+            select(CartItem, Product)
+            .join(Product, CartItem.product_id == Product.id)
+            .where(CartItem.user_id == user_id)
+        )).all()
+
+        if not rows:
+            return None
+
+        items = [(p.name, p.price, c.quantity) for c, p in rows]
+        total = sum(price * qty for _, price, qty in items)
+
+        order = Order(user_id=user_id, name=name, phone=phone,
+                      address=address, total=total)
+        session.add(order)
+        await session.flush()  # برای اینکه order.id ساخته بشه
+
+        for product_name, price, qty in items:
+            session.add(OrderItem(order_id=order.id, product_name=product_name,
+                                  price=price, quantity=qty))
+        for cart_item, _ in rows:
+            await session.delete(cart_item)
+
+        await session.commit()
+        return order, items
