@@ -18,6 +18,7 @@ from database import (
 from keyboards import (
     CATEGORIES, main_menu_kb, product_kb, cart_kb, admin_menu_kb,
     orders_list_kb, order_manage_kb,category_pick_kb, products_delete_kb,
+    receipt_review_kb, pay_kb
 )
 
 
@@ -27,6 +28,8 @@ BOT_TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 is_admin = F.from_user.id == ADMIN_ID
 PROXY_URL = os.getenv("PROXY_URL")
+CARD_NUMBER = os.getenv("CARD_NUMBER", "")
+CARD_OWNER = os.getenv("CARD_OWNER", "")
 
 session = AiohttpSession(proxy=PROXY_URL) if PROXY_URL else None
 bot = Bot(token=BOT_TOKEN, session=session)
@@ -55,6 +58,10 @@ class ProductForm(StatesGroup):
     price = State()
     description = State()
     photo = State()
+
+
+class PaymentForm(StatesGroup):
+    receipt = State()
 
 
 class OrderForm(StatesGroup):
@@ -121,6 +128,16 @@ async def get_address(message: Message, state: FSMContext):
     await message.answer(
         f"✅ سفارش شماره {order.id} ثبت شد.\n\n{lines}\n\n"
         f"💰 جمع کل: {order.total:,} تومان\n\nبه‌زودی باهات تماس می‌گیریم."
+    )
+
+    await message.answer(
+        f"💳 پرداخت کارت‌به‌کارت\n\n"
+        f"مبلغ: {order.total:,} تومان\n"
+        f"شماره کارت: <code>{CARD_NUMBER}</code>\n"
+        f"به نام: {CARD_OWNER}\n\n"
+        "بعد از واریز، روی دکمه‌ی زیر بزن و عکس رسید رو بفرست.",
+        parse_mode="HTML",
+        reply_markup=pay_kb(order.id),
     )
 
     if ADMIN_ID:
@@ -366,6 +383,96 @@ async def delete_product_handler(callback: CallbackQuery):
         await callback.message.edit_text("🗑 محصول حذف شد.")
     await callback.answer("انجام شد" if ok else "محصول پیدا نشد")
     
+
+@dp.callback_query(F.data.startswith("pay:"))
+async def start_payment(callback: CallbackQuery, state: FSMContext):
+    order_id = int(callback.data.split(":")[1])
+    result = await get_order(order_id)
+
+    if result is None or result[0].user_id != callback.from_user.id:
+        await callback.answer("سفارش پیدا نشد", show_alert=True)
+        return
+    if result[0].status != "pending":
+        await callback.answer("این سفارش دیگه در انتظار پرداخت نیست", show_alert=True)
+        return
+
+    await state.set_state(PaymentForm.receipt)
+    await state.update_data(order_id=order_id)
+    await callback.message.answer("عکس رسید پرداخت رو بفرست:\n(برای انصراف /cancel)")
+    await callback.answer()
+
+
+@dp.message(PaymentForm.receipt, F.photo)
+async def get_receipt(message: Message, state: FSMContext):
+    data = await state.get_data()
+    await state.clear()
+
+    result = await get_order(data["order_id"])
+    if result is None:
+        await message.answer("سفارش پیدا نشد.")
+        return
+    order, _ = result
+
+    await bot.send_photo(
+        ADMIN_ID,
+        message.photo[-1].file_id,
+        caption=f"🧾 رسید پرداخت برای سفارش #{order.id}\n"
+                f"👤 {order.name}\n💰 {order.total:,} تومان",
+        reply_markup=receipt_review_kb(order.id),
+    )
+    await message.answer("رسیدت ارسال شد. بعد از بررسی بهت خبر می‌دیم ✅")
+
+
+@dp.message(PaymentForm.receipt)
+async def receipt_invalid(message: Message):
+    await message.answer("لطفاً عکس رسید رو بفرست (نه متن یا فایل).")
+
+
+@dp.callback_query(F.data.startswith("payok:"), is_admin)
+async def approve_payment(callback: CallbackQuery):
+    order_id = int(callback.data.split(":")[1])
+    result = await get_order(order_id)
+
+    if result is None or result[0].status != "pending":
+        await callback.answer("این سفارش قبلاً بررسی شده", show_alert=True)
+        return
+
+    order = await set_order_status(order_id, "paid")
+    await callback.message.edit_caption(
+        caption=callback.message.caption + "\n\n✅ تأیید شد", reply_markup=None
+    )
+    try:
+        await bot.send_message(
+            order.user_id, f"✅ پرداخت سفارش #{order.id} تأیید شد. ممنون از خریدت!"
+        )
+    except TelegramForbiddenError:
+        await callback.message.answer("⚠️ مشتری ربات رو بلاک کرده؛ پیام نرسید.")
+    await callback.answer("تأیید شد")
+
+
+@dp.callback_query(F.data.startswith("payno:"), is_admin)
+async def reject_payment(callback: CallbackQuery):
+    order_id = int(callback.data.split(":")[1])
+    result = await get_order(order_id)
+
+    if result is None or result[0].status != "pending":
+        await callback.answer("این سفارش قبلاً بررسی شده", show_alert=True)
+        return
+
+    await callback.message.edit_caption(
+        caption=callback.message.caption + "\n\n❌ رد شد", reply_markup=None
+    )
+    try:
+        await bot.send_message(
+            result[0].user_id,
+            f"❌ رسید سفارش #{order_id} تأیید نشد. "
+            "اگه پرداخت کردی دوباره رسید واضح‌تری بفرست.",
+            reply_markup=pay_kb(order_id),
+        )
+    except TelegramForbiddenError:
+        await callback.message.answer("⚠️ مشتری ربات رو بلاک کرده؛ پیام نرسید.")
+    await callback.answer("رد شد")
+
 
 if __name__ == "__main__":
     asyncio.run(main())

@@ -83,3 +83,17 @@ def products_delete_kb(products):
         builder.button(text=f"🗑 {p.name}", callback_data=f"pdel:{p.id}")
     builder.adjust(1)
     return builder.as_markup()
+
+
+def pay_kb(order_id: int):
+    builder = InlineKeyboardBuilder()
+    builder.button(text="📤 ارسال رسید پرداخت", callback_data=f"pay:{order_id}")
+    return builder.as_markup()
+
+
+def receipt_review_kb(order_id: int):
+    builder = InlineKeyboardBuilder()
+    builder.button(text="✅ تأیید پرداخت", callback_data=f"payok:{order_id}")
+    builder.button(text="❌ رد رسید", callback_data=f"payno:{order_id}")
+    builder.adjust(2)
+    return builder.as_markup()
