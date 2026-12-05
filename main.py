@@ -1,12 +1,14 @@
 import asyncio
 import os
+import logging
+from logging.handlers import RotatingFileHandler
 
 from aiogram.exceptions import TelegramForbiddenError
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import Message, CallbackQuery
+from aiogram.types import Message, CallbackQuery, ErrorEvent
 from dotenv import load_dotenv
 from aiogram.client.session.aiohttp import AiohttpSession
 from database import (
@@ -25,11 +27,32 @@ from keyboards import (
 
 load_dotenv()
 BOT_TOKEN = os.getenv("BOT_TOKEN")
+if not BOT_TOKEN:
+    raise SystemExit("BOT_TOKEN توی فایل .env تنظیم نشده است")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
 is_admin = F.from_user.id == ADMIN_ID
 PROXY_URL = os.getenv("PROXY_URL")
 CARD_NUMBER = os.getenv("CARD_NUMBER", "")
 CARD_OWNER = os.getenv("CARD_OWNER", "")
+
+
+def setup_logging():
+    fmt = logging.Formatter("%(asctime)s | %(levelname)s | %(name)s | %(message)s")
+
+    console = logging.StreamHandler()
+    console.setFormatter(fmt)
+
+    file = RotatingFileHandler(
+        "bot.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8"
+    )
+    file.setFormatter(fmt)
+
+    logging.basicConfig(level=logging.INFO, handlers=[console, file])
+
+
+setup_logging()
+logger = logging.getLogger(__name__)
+
 
 session = AiohttpSession(proxy=PROXY_URL) if PROXY_URL else None
 bot = Bot(token=BOT_TOKEN, session=session)
@@ -122,6 +145,9 @@ async def get_address(message: Message, state: FSMContext):
         return
     order, items = result
 
+    logger.info("Order #%s created by user %s, total=%s",
+            order.id, message.from_user.id, order.total)
+
     lines = "\n".join(
         f"• {name} × {qty} = {price * qty:,} تومان" for name, price, qty in items
     )
@@ -200,7 +226,33 @@ async def show_cart(callback: CallbackQuery):
     await callback.answer()
 
 
+@dp.error()
+async def on_error(event: ErrorEvent):
+    logger.error("Unhandled error", exc_info=event.exception)
+    update = event.update
+
+    try:
+        if update.callback_query:
+            await update.callback_query.answer(
+                "خطایی پیش اومد، دوباره امتحان کن", show_alert=True
+            )
+        elif update.message:
+            await update.message.answer(
+                "⚠️ خطایی پیش اومد. دوباره امتحان کن یا /start بزن."
+            )
+    except Exception:
+        logger.exception("Failed to notify user about error")
+
+    if ADMIN_ID:
+        try:
+            text = f"🚨 خطا: {type(event.exception).__name__}: {event.exception}"
+            await bot.send_message(ADMIN_ID, text[:4000])
+        except Exception:
+            logger.exception("Failed to notify admin about error")
+            
+
 async def main():
+    logger.info("Bot is starting...")
     await init_db()
     await seed_products()
     await dp.start_polling(bot)
@@ -438,6 +490,7 @@ async def approve_payment(callback: CallbackQuery):
         return
 
     order = await set_order_status(order_id, "paid")
+    logger.info("Payment approved for order #%s", order.id)
     await callback.message.edit_caption(
         caption=callback.message.caption + "\n\n✅ تأیید شد", reply_markup=None
     )
@@ -458,6 +511,8 @@ async def reject_payment(callback: CallbackQuery):
     if result is None or result[0].status != "pending":
         await callback.answer("این سفارش قبلاً بررسی شده", show_alert=True)
         return
+
+    logger.info("Payment rejected for order #%s", order_id)
 
     await callback.message.edit_caption(
         caption=callback.message.caption + "\n\n❌ رد شد", reply_markup=None
