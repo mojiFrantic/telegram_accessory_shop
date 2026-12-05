@@ -13,11 +13,11 @@ from database import (
     init_db, seed_products, get_products_by_category,
     add_to_cart, get_cart, clear_cart, remove_from_cart,
     create_order, get_orders, get_order, set_order_status,
-    STATUSES,
+    STATUSES, add_product, delete_product,
 )
 from keyboards import (
     CATEGORIES, main_menu_kb, product_kb, cart_kb, admin_menu_kb,
-    orders_list_kb, order_manage_kb,
+    orders_list_kb, order_manage_kb,category_pick_kb, products_delete_kb,
 )
 
 
@@ -44,6 +44,17 @@ def format_order(order, items):
         f"👤 {order.name}\n📞 {order.phone}\n📍 {order.address}\n\n"
         f"{lines}\n\n💰 جمع کل: {order.total:,} تومان"
     )
+
+
+def to_english_digits(text: str) -> str:
+    return text.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"))
+
+
+class ProductForm(StatesGroup):
+    name = State()
+    price = State()
+    description = State()
+    photo = State()
 
 
 class OrderForm(StatesGroup):
@@ -264,6 +275,97 @@ async def change_status(callback: CallbackQuery):
     )
     await callback.answer("وضعیت تغییر کرد ✅")
 
+
+@dp.callback_query(F.data == "admin_add_product", is_admin)
+async def add_product_start(callback: CallbackQuery):
+    await callback.message.answer(
+        "محصول توی کدوم دسته باشه؟", reply_markup=category_pick_kb("newcat")
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("newcat:"), is_admin)
+async def add_product_category(callback: CallbackQuery, state: FSMContext):
+    key = callback.data.split(":")[1]
+    if key not in CATEGORIES:
+        await callback.answer("دسته نامعتبر", show_alert=True)
+        return
+    await state.update_data(category=key)
+    await state.set_state(ProductForm.name)
+    await callback.message.answer("اسم محصول رو بنویس:\n(برای انصراف /cancel)")
+    await callback.answer()
+
+
+@dp.message(ProductForm.name, F.text, is_admin)
+async def product_name(message: Message, state: FSMContext):
+    await state.update_data(name=message.text)
+    await state.set_state(ProductForm.price)
+    await message.answer("قیمت رو به تومان و فقط با عدد بنویس:")
+
+
+@dp.message(ProductForm.price, F.text, is_admin)
+async def product_price(message: Message, state: FSMContext):
+    text = to_english_digits(message.text).replace(",", "").strip()
+    if not text.isdigit() or int(text) <= 0:
+        await message.answer("قیمت معتبر نیست. فقط عدد بنویس (مثلاً 450000):")
+        return
+    await state.update_data(price=int(text))
+    await state.set_state(ProductForm.description)
+    await message.answer("توضیحات محصول رو بنویس:")
+
+
+@dp.message(ProductForm.description, F.text, is_admin)
+async def product_description(message: Message, state: FSMContext):
+    await state.update_data(description=message.text)
+    await state.set_state(ProductForm.photo)
+    await message.answer("حالا عکس محصول رو بفرست:")
+
+
+@dp.message(ProductForm.photo, F.photo, is_admin)
+async def product_photo(message: Message, state: FSMContext):
+    data = await state.get_data()
+    await state.clear()
+    await add_product(
+        data["category"], data["name"], data["price"],
+        data["description"], message.photo[-1].file_id,
+    )
+    await message.answer(f"✅ محصول «{data['name']}» اضافه شد.")
+
+
+@dp.message(ProductForm.photo, is_admin)
+async def product_photo_invalid(message: Message):
+    await message.answer("لطفاً یه عکس بفرست (نه فایل یا متن).")
+
+
+@dp.callback_query(F.data == "admin_products", is_admin)
+async def manage_products(callback: CallbackQuery):
+    await callback.message.answer(
+        "کدوم دسته؟", reply_markup=category_pick_kb("pcat")
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("pcat:"), is_admin)
+async def list_products_admin(callback: CallbackQuery):
+    key = callback.data.split(":")[1]
+    products = await get_products_by_category(key)
+    if not products:
+        await callback.answer("این دسته محصولی ندارد", show_alert=True)
+        return
+    await callback.message.answer(
+        "برای حذف روی محصول بزن:", reply_markup=products_delete_kb(products)
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("pdel:"), is_admin)
+async def delete_product_handler(callback: CallbackQuery):
+    product_id = int(callback.data.split(":")[1])
+    ok = await delete_product(product_id)
+    if ok:
+        await callback.message.edit_text("🗑 محصول حذف شد.")
+    await callback.answer("انجام شد" if ok else "محصول پیدا نشد")
+    
 
 if __name__ == "__main__":
     asyncio.run(main())

@@ -206,3 +206,25 @@ async def set_order_status(order_id: int, status: str):
         order.status = status
         await session.commit()
         return order
+
+
+async def add_product(category, name, price, description, photo):
+    async with async_session() as session:
+        session.add(Product(category=category, name=name, price=price,
+                            description=description, photo=photo))
+        await session.commit()
+
+
+async def delete_product(product_id: int):
+    async with async_session() as session:
+        product = await session.get(Product, product_id)
+        if not product:
+            return False
+        items = await session.scalars(
+            select(CartItem).where(CartItem.product_id == product_id)
+        )
+        for item in items:
+            await session.delete(item)
+        await session.delete(product)
+        await session.commit()
+        return True
