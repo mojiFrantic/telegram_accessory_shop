@@ -1,6 +1,6 @@
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from database import STATUSES
-
+from aiogram.types import InlineKeyboardButton
 
 CATEGORIES = {
     "necklace": "گردنبند 📿",
@@ -20,10 +20,27 @@ def main_menu_kb():
     return builder.as_markup()
 
 
-def product_kb(product_id: int):
+def product_page_kb(product_id: int, category: str, page: int, total: int):
     builder = InlineKeyboardBuilder()
-    builder.button(text="➕ افزودن به سبد", callback_data=f"add:{product_id}")
-    builder.button(text="🛒 مشاهده سبد", callback_data="cart")
+    builder.row(
+        InlineKeyboardButton(text="➕ افزودن به سبد", callback_data=f"add:{product_id}")
+    )
+
+    if total > 1:
+        builder.row(
+            InlineKeyboardButton(
+                text="◀️ قبلی", callback_data=f"page:{category}:{(page - 1) % total}"
+            ),
+            InlineKeyboardButton(text=f"{page + 1}/{total}", callback_data="noop"),
+            InlineKeyboardButton(
+                text="بعدی ▶️", callback_data=f"page:{category}:{(page + 1) % total}"
+            ),
+        )
+
+    builder.row(
+        InlineKeyboardButton(text="🛒 سبد خرید", callback_data="cart"),
+        InlineKeyboardButton(text="🏠 منوی اصلی", callback_data="home"),
+    )
     return builder.as_markup()
 
 
@@ -36,6 +53,7 @@ def cart_kb(items):
         )
     builder.button(text="🗑 خالی کردن سبد", callback_data="clear_cart")
     builder.button(text="✅ ثبت سفارش", callback_data="checkout")
+    builder.button(text="🏠 منوی اصلی", callback_data="home")
     builder.adjust(1)
     return builder.as_markup()
 

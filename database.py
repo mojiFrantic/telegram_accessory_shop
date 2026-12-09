@@ -72,9 +72,10 @@ async def init_db():
 async def get_products_by_category(category: str):
     async with async_session() as session:
         result = await session.scalars(
-            select(Product).where(Product.category == category)
+            select(Product).where(Product.category == category).order_by(Product.id)
         )
         return list(result)
+
 
 
 async def add_to_cart(user_id: int, product_id: int):
