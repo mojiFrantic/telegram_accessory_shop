@@ -5,7 +5,7 @@ from aiogram.types import InlineKeyboardButton, KeyboardButton, ReplyKeyboardMar
 
 CATEGORIES = {
     "necklace": "گردنبند 📿",
-    "bracelet": "دستبند ⌚",
+    "bracelet": "دستبند ⛓️",
     "earring": "گوشواره 💎",
     "ring": "انگشتر 💍",
     "watch":"ساعت ⌚"
