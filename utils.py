@@ -13,3 +13,11 @@ async def safe_delete(message: Message):
         await message.delete()
     except TelegramBadRequest:
         pass  # پیام خیلی قدیمیه یا قبلاً پاک شده؛ مهم نیست
+
+
+def parse_int(text: str, min_value: int, max_value: int) -> int | None:
+    text = to_english_digits(text).replace(",", "").strip()
+    if not text.isdigit():
+        return None
+    n = int(text)
+    return n if min_value <= n <= max_value else None

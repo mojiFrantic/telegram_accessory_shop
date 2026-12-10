@@ -16,3 +16,8 @@ class OrderForm(StatesGroup):
     name = State()
     phone = State()
     address = State()
+
+
+class EditProduct(StatesGroup):
+    value = State()
+    photo = State()

@@ -8,14 +8,16 @@ import logging
 from config import ADMIN_ID, MAX_PRICE, MAX_STOCK
 from database import (
     STATUSES, add_product, delete_product, get_order, get_orders,
-    get_products_by_category, set_order_status,
+    get_products_by_category, set_order_status, update_product, get_product,
 )
 from keyboards import (
-    CATEGORIES, admin_menu_kb, category_pick_kb, order_manage_kb,
-    orders_list_kb, pay_kb, products_delete_kb, receipt_review_kb,
+    CATEGORIES, EDIT_FIELDS, admin_menu_kb, category_pick_kb, order_manage_kb,
+    orders_list_kb, pay_kb, confirm_delete_kb, receipt_review_kb,
+    products_admin_kb, product_manage_kb, 
+    back_to_product_kb,
 )
-from states import ProductForm
-from utils import to_english_digits
+from states import ProductForm, EditProduct
+from utils import parse_int, safe_delete, to_english_digits
 
 router = Router()
 router.message.filter(F.from_user.id == ADMIN_ID)
@@ -32,6 +34,13 @@ def format_order(order, items):
         f"وضعیت: {STATUSES[order.status]}\n\n"
         f"👤 {order.name}\n📞 {order.phone}\n📍 {order.address}\n\n"
         f"{lines}\n\n💰 جمع کل: {order.total:,} تومان"
+    )
+
+
+def admin_product_caption(p) -> str:
+    return (
+        f"🏷 {p.name}\n\n{p.description}\n\n"
+        f"💰 قیمت: {p.price:,} تومان\n📦 موجودی: {p.stock} عدد"
     )
 
 
@@ -158,22 +167,22 @@ async def product_name(message: Message, state: FSMContext):
 
 @router.message(ProductForm.price, F.text)
 async def product_price(message: Message, state: FSMContext,):
-    text = to_english_digits(message.text).replace(",", "").strip()
-    if not text.isdigit() or not (0 < int(text) <= MAX_PRICE):
+    price = parse_int(message.text, 1, MAX_PRICE)
+    if price is None:
         await message.answer("قیمت معتبر نیست. فقط عدد بنویس (مثلاً 450000):")
         return
-    await state.update_data(price=int(text))
+    await state.update_data(price=price)
     await state.set_state(ProductForm.stock)
     await message.answer("موجودی (تعداد) رو بنویس:")
 
 
 @router.message(ProductForm.stock, F.text)
 async def product_stock(message: Message, state: FSMContext):
-    text = to_english_digits(message.text).strip()
-    if not text.isdigit() or int(text) > MAX_STOCK:
+    stock = parse_int(message.text, 0, MAX_STOCK)
+    if stock is None:
         await message.answer(f"عدد معتبر بنویس (۰ تا {MAX_STOCK}):")
         return
-    await state.update_data(stock=int(text))
+    await state.update_data(stock=stock)
     await state.set_state(ProductForm.description)
     await message.answer("توضیحات محصول رو بنویس:")
 
@@ -221,19 +230,123 @@ async def list_products_admin(callback: CallbackQuery):
         await callback.answer("این دسته محصولی ندارد", show_alert=True)
         return
     await callback.message.answer(
-        "برای حذف روی محصول بزن:", reply_markup=products_delete_kb(products)
+        "یه محصول رو انتخاب کن:", reply_markup=products_admin_kb(products)
     )
     await callback.answer()
 
 
+@router.callback_query(F.data.startswith("pedit:"))
+async def product_admin_page(callback: CallbackQuery):
+    product_id = int(callback.data.split(":")[1])
+    p = await get_product(product_id)
+    if p is None:
+        await callback.answer("محصول پیدا نشد", show_alert=True)
+        return
+
+    await callback.message.answer_photo(
+        photo=p.photo,
+        caption=admin_product_caption(p),
+        reply_markup=product_manage_kb(p.id),
+    )
+    await safe_delete(callback.message)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("pfield:"))
+async def edit_field_start(callback: CallbackQuery, state: FSMContext):
+    _, product_id, field = callback.data.split(":")
+    if field not in EDIT_FIELDS:
+        await callback.answer("فیلد نامعتبر", show_alert=True)
+        return
+    if await get_product(int(product_id)) is None:
+        await callback.answer("محصول پیدا نشد", show_alert=True)
+        return
+
+    await state.update_data(product_id=int(product_id), field=field)
+    if field == "photo":
+        await state.set_state(EditProduct.photo)
+        await callback.message.answer("عکس جدید رو بفرست:\n(برای انصراف /cancel)")
+    else:
+        await state.set_state(EditProduct.value)
+        await callback.message.answer(
+            f"مقدار جدید «{EDIT_FIELDS[field]}» رو بنویس:\n(برای انصراف /cancel)"
+        )
+    await callback.answer()
+
+
+@router.message(EditProduct.value, F.text)
+async def edit_field_value(message: Message, state: FSMContext):
+    data = await state.get_data()
+    field, product_id = data["field"], data["product_id"]
+    text = message.text.strip()
+
+    if field == "price":
+        value = parse_int(text, 1, MAX_PRICE)
+    elif field == "stock":
+        value = parse_int(text, 0, MAX_STOCK)
+    elif field == "name":
+        value = text if 0 < len(text) <= 100 else None
+    elif field == "description":
+        value = text if 0 < len(text) <= 600 else None
+    else:
+        value = None
+
+    if value is None:
+        await message.answer("مقدار معتبر نیست. دوباره بنویس:")
+        return
+
+    await state.clear()
+    ok = await update_product(product_id, field, value)
+    if ok:
+        logger.info("Product #%s: %s updated", product_id, field)
+        await message.answer("✅ به‌روز شد.", reply_markup=back_to_product_kb(product_id))
+    else:
+        await message.answer("محصول پیدا نشد (احتمالاً حذف شده).")
+
+
+@router.message(EditProduct.photo, F.photo)
+async def edit_photo(message: Message, state: FSMContext):
+    data = await state.get_data()
+    await state.clear()
+    ok = await update_product(data["product_id"], "photo", message.photo[-1].file_id)
+    if ok:
+        logger.info("Product #%s: photo updated", data["product_id"])
+        await message.answer(
+            "✅ عکس عوض شد.", reply_markup=back_to_product_kb(data["product_id"])
+        )
+    else:
+        await message.answer("محصول پیدا نشد (احتمالاً حذف شده).")
+
+
+@router.message(EditProduct.photo)
+async def edit_photo_invalid(message: Message):
+    await message.answer("لطفاً یه عکس بفرست (نه فایل یا متن).")
+
+
 @router.callback_query(F.data.startswith("pdel:"))
+async def delete_confirm(callback: CallbackQuery):
+    product_id = int(callback.data.split(":")[1])
+    p = await get_product(product_id)
+    if p is None:
+        await callback.answer("محصول پیدا نشد", show_alert=True)
+        return
+
+    await callback.message.edit_caption(
+        caption=f"⚠️ مطمئنی می‌خوای «{p.name}» حذف بشه؟\nاین کار برگشت نداره.",
+        reply_markup=confirm_delete_kb(product_id),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("pdelok:"))
 async def delete_product_handler(callback: CallbackQuery):
     product_id = int(callback.data.split(":")[1])
     ok = await delete_product(product_id)
     if ok:
-        await callback.message.edit_text("🗑 محصول حذف شد.")
+        logger.warning("Product #%s deleted", product_id)
+        await callback.message.edit_caption(caption="🗑 محصول حذف شد.", reply_markup=None)
     await callback.answer("انجام شد" if ok else "محصول پیدا نشد")
-    
+
 
 @router.callback_query(F.data.startswith("payok:"))
 async def approve_payment(callback: CallbackQuery):

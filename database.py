@@ -326,3 +326,22 @@ async def get_user_orders(user_id: int, limit: int = 10):
             .limit(limit)
         )
         return list(result)
+
+
+EDITABLE_FIELDS = {"name", "price", "stock", "description", "photo"}
+
+
+async def get_product(product_id: int):
+    async with async_session() as session:
+        return await session.get(Product, product_id)
+
+
+async def update_product(product_id: int, field: str, value):
+    if field not in EDITABLE_FIELDS:
+        raise ValueError(f"field {field!r} is not editable")
+    async with async_session() as session:
+        result = await session.execute(
+            update(Product).where(Product.id == product_id).values({field: value})
+        )
+        await session.commit()
+        return result.rowcount > 0

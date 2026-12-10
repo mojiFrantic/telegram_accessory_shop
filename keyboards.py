@@ -99,11 +99,43 @@ def category_pick_kb(prefix: str):
     return builder.as_markup()
 
 
-def products_delete_kb(products):
+EDIT_FIELDS = {
+    "name": "✏️ اسم",
+    "price": "💰 قیمت",
+    "stock": "📦 موجودی",
+    "description": "📝 توضیحات",
+    "photo": "🖼 عکس",
+}
+
+
+def products_admin_kb(products):
     builder = InlineKeyboardBuilder()
     for p in products:
-        builder.button(text=f"🗑 {p.name}", callback_data=f"pdel:{p.id}")
+        builder.button(text=f"{p.name} | {p.stock} عدد", callback_data=f"pedit:{p.id}")
     builder.adjust(1)
+    return builder.as_markup()
+
+
+def product_manage_kb(product_id: int):
+    builder = InlineKeyboardBuilder()
+    for field, title in EDIT_FIELDS.items():
+        builder.button(text=title, callback_data=f"pfield:{product_id}:{field}")
+    builder.button(text="🗑 حذف محصول", callback_data=f"pdel:{product_id}")
+    builder.adjust(2, 2, 1, 1)
+    return builder.as_markup()
+
+
+def confirm_delete_kb(product_id: int):
+    builder = InlineKeyboardBuilder()
+    builder.button(text="✅ بله، حذف کن", callback_data=f"pdelok:{product_id}")
+    builder.button(text="❌ انصراف", callback_data=f"pedit:{product_id}")
+    builder.adjust(2)
+    return builder.as_markup()
+
+
+def back_to_product_kb(product_id: int):
+    builder = InlineKeyboardBuilder()
+    builder.button(text="↩️ بازگشت به محصول", callback_data=f"pedit:{product_id}")
     return builder.as_markup()
 
 
