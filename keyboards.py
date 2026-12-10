@@ -157,6 +157,7 @@ BTN_PRODUCTS = "🛍 محصولات"
 BTN_CART = "🛒 سبد خرید"
 BTN_ORDERS = "📦 سفارش‌های من"
 BTN_SUPPORT = "☎️ پشتیبانی"
+BTN_SEARCH = "🔍 جستجو"
 
 
 def reply_menu_kb():
@@ -164,6 +165,8 @@ def reply_menu_kb():
         keyboard=[
             [KeyboardButton(text=BTN_PRODUCTS), KeyboardButton(text=BTN_CART)],
             [KeyboardButton(text=BTN_ORDERS), KeyboardButton(text=BTN_SUPPORT)],
+            [KeyboardButton(text=BTN_ORDERS), KeyboardButton(text=BTN_SUPPORT)],
+            [KeyboardButton(text=BTN_SEARCH)],
         ],
         resize_keyboard=True,
         is_persistent=True,
@@ -178,4 +181,27 @@ def my_orders_kb(orders):
     for o in pending:
         builder.button(text=f"💳 پرداخت سفارش #{o.id}", callback_data=f"pay:{o.id}")
     builder.adjust(1)
+    return builder.as_markup()
+
+
+def search_results_kb(products):
+    builder = InlineKeyboardBuilder()
+    for p in products:
+        mark = "❌ " if p.stock <= 0 else ""
+        builder.button(
+            text=f"{mark}{p.name[:40]} | {p.price:,}", callback_data=f"item:{p.id}"
+        )
+    builder.adjust(1)
+    return builder.as_markup()
+
+
+def product_card_kb(product_id: int, stock: int):
+    builder = InlineKeyboardBuilder()
+    if stock > 0:
+        builder.button(text="➕ افزودن به سبد", callback_data=f"add:{product_id}")
+    else:
+        builder.button(text="❌ ناموجود", callback_data="noop")
+    builder.button(text="🛒 سبد خرید", callback_data="cart")
+    builder.button(text="🏠 منوی اصلی", callback_data="home")
+    builder.adjust(1, 2)
     return builder.as_markup()

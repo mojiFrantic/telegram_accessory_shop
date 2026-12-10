@@ -2,7 +2,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from datetime import datetime
 from sqlalchemy.dialects.sqlite import insert
-from sqlalchemy import ForeignKey, event, func, select, text, update
+from sqlalchemy import ForeignKey, event, func, select, text, update, String, or_
+from utils import normalize_fa
 
 STATUSES = {
     "pending": "⏳ در انتظار",
@@ -345,3 +346,28 @@ async def update_product(product_id: int, field: str, value):
         )
         await session.commit()
         return result.rowcount > 0
+
+
+def _norm_col(col):
+    c = func.replace(col, "ي", "ی", type_=String)
+    c = func.replace(c, "ك", "ک", type_=String)
+    return func.replace(c, "\u200c", "", type_=String)
+
+
+async def search_products(query: str, limit: int = 10):
+    words = normalize_fa(query).split()[:5]
+    if not words:
+        return []
+
+    stmt = select(Product)
+    for w in words:
+        stmt = stmt.where(
+            or_(
+                _norm_col(Product.name).contains(w, autoescape=True),
+                _norm_col(Product.description).contains(w, autoescape=True),
+            )
+        )
+
+    async with async_session() as session:
+        result = await session.scalars(stmt.order_by(Product.id).limit(limit))
+        return list(result)

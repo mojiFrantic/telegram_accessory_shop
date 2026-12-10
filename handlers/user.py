@@ -5,10 +5,11 @@ from aiogram.types import CallbackQuery, Message, InputMediaPhoto
 from aiogram.exceptions import TelegramBadRequest
 from utils import safe_delete
 from config import SUPPORT_USERNAME
-from database import STATUSES, get_product_page, get_user_orders
+from database import STATUSES, get_product_page, get_user_orders, get_product, search_products
+from states import SearchForm
 from keyboards import (
     BTN_ORDERS, BTN_PRODUCTS, BTN_SUPPORT, CATEGORIES, main_menu_kb,
-    my_orders_kb, product_page_kb, reply_menu_kb,
+    my_orders_kb, product_page_kb, reply_menu_kb, BTN_SEARCH, product_card_kb, search_results_kb
 )
 
 
@@ -72,6 +73,53 @@ async def support(message: Message, state: FSMContext):
         await message.answer("پشتیبانی به‌زودی فعال می‌شه.")
         
 
+@router.message(F.text == BTN_SEARCH)
+async def search_start(message: Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(SearchForm.query)
+    await message.answer(
+        "🔍 اسم محصول (یا بخشی از اسم یا توضیحاتش) رو بنویس:\n(برای انصراف /cancel)"
+    )
+
+
+@router.message(SearchForm.query, F.text, ~F.text.startswith("/"))
+async def search_run(message: Message, state: FSMContext):
+    query = message.text.strip()
+    if len(query) > 50:
+        await message.answer("عبارت خیلی طولانیه (حداکثر ۵۰ کاراکتر). کوتاه‌ترش کن:")
+        return
+
+    products = await search_products(query)
+    if not products:
+        await message.answer(
+            "چیزی پیدا نشد 😕 یه عبارت کوتاه‌تر یا متفاوت امتحان کن:\n(برای انصراف /cancel)"
+        )
+        return
+
+    await state.clear()
+    note = "\nفقط ۱۰ نتیجه‌ی اول نشون داده شد؛ دقیق‌تر بنویس." if len(products) == 10 else ""
+    await message.answer(
+        f"🔍 {len(products)} نتیجه برای «{query}»:{note}",
+        reply_markup=search_results_kb(products),
+    )
+
+
+@router.callback_query(F.data.startswith("item:"))
+async def show_item(callback: CallbackQuery):
+    product_id = int(callback.data.split(":")[1])
+    p = await get_product(product_id)
+    if p is None:
+        await callback.answer("محصول پیدا نشد", show_alert=True)
+        return
+
+    await callback.message.answer_photo(
+        photo=p.photo,
+        caption=product_caption(p),
+        reply_markup=product_card_kb(p.id, p.stock),
+    )
+    await callback.answer()
+
+    
 @router.callback_query(F.data.startswith("category:"))
 async def show_category(callback: CallbackQuery):
     key = callback.data.split(":")[1]

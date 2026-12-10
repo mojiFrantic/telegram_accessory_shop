@@ -21,3 +21,7 @@ class OrderForm(StatesGroup):
 class EditProduct(StatesGroup):
     value = State()
     photo = State()
+
+
+class SearchForm(StatesGroup):
+    query = State()
