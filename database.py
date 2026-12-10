@@ -1,7 +1,8 @@
-from sqlalchemy import ForeignKey, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from datetime import datetime
+from sqlalchemy import ForeignKey, event, func, select, text
+from sqlalchemy.dialects.sqlite import insert
 
 
 STATUSES = {
@@ -15,6 +16,13 @@ STATUSES = {
 
 engine = create_async_engine("sqlite+aiosqlite:///shop.db")
 async_session = async_sessionmaker(engine, expire_on_commit=False)
+
+
+@event.listens_for(engine.sync_engine, "connect")
+def set_sqlite_pragma(dbapi_connection, connection_record):
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.close()
 
 
 class Base(DeclarativeBase):
@@ -64,9 +72,28 @@ class OrderItem(Base):
     quantity: Mapped[int]
 
 
+INDEXES = [
+    "CREATE INDEX IF NOT EXISTS ix_products_category_id ON products (category, id)",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_cart_user_product ON cart_items (user_id, product_id)",
+    "CREATE INDEX IF NOT EXISTS ix_orders_user_id ON orders (user_id, id)",
+    "CREATE INDEX IF NOT EXISTS ix_orders_status_id ON orders (status, id)",
+    "CREATE INDEX IF NOT EXISTS ix_order_items_order ON order_items (order_id)",
+]
+
+# اگه قبل از قید یکتایی ردیف تکراری ساخته شده باشه، فقط اولی می‌مونه
+DEDUP_CART = """
+DELETE FROM cart_items WHERE id NOT IN (
+    SELECT MIN(id) FROM cart_items GROUP BY user_id, product_id
+)
+"""
+
+
 async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.execute(text(DEDUP_CART))
+        for stmt in INDEXES:
+            await conn.execute(text(stmt))
 
 
 async def get_products_by_category(category: str):
@@ -77,19 +104,37 @@ async def get_products_by_category(category: str):
         return list(result)
 
 
+async def get_product_page(category: str, page: int):
+    async with async_session() as session:
+        total = await session.scalar(
+            select(func.count()).select_from(Product).where(Product.category == category)
+        )
+        if not total:
+            return None, 0, 0
+
+        page %= total
+        product = await session.scalar(
+            select(Product)
+            .where(Product.category == category)
+            .order_by(Product.id)
+            .limit(1)
+            .offset(page)
+        )
+        if product is None:  # بین دو کوئری یه محصول حذف شده
+            return None, 0, 0
+        return product, total, page
+
 
 async def add_to_cart(user_id: int, product_id: int):
     async with async_session() as session:
-        item = await session.scalar(
-            select(CartItem).where(
-                CartItem.user_id == user_id,
-                CartItem.product_id == product_id,
-            )
+        stmt = insert(CartItem).values(
+            user_id=user_id, product_id=product_id, quantity=1
         )
-        if item:
-            item.quantity += 1
-        else:
-            session.add(CartItem(user_id=user_id, product_id=product_id))
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["user_id", "product_id"],
+            set_={"quantity": CartItem.quantity + 1},
+        )
+        await session.execute(stmt)
         await session.commit()
 
 

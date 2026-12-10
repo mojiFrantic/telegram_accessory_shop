@@ -5,7 +5,7 @@ from aiogram.types import CallbackQuery, Message, InputMediaPhoto
 from aiogram.exceptions import TelegramBadRequest
 from utils import safe_delete
 from config import SUPPORT_USERNAME
-from database import STATUSES, get_products_by_category, get_user_orders
+from database import STATUSES, get_product_page, get_user_orders
 from keyboards import (
     BTN_ORDERS, BTN_PRODUCTS, BTN_SUPPORT, CATEGORIES, main_menu_kb,
     my_orders_kb, product_page_kb, reply_menu_kb,
@@ -74,16 +74,15 @@ async def show_category(callback: CallbackQuery):
         await callback.answer("دسته نامعتبر", show_alert=True)
         return
 
-    products = await get_products_by_category(key)
-    if not products:
+    p, total, page = await get_product_page(key, 0)
+    if p is None:
         await callback.answer("فعلاً محصولی در این دسته نداریم", show_alert=True)
         return
 
-    p = products[0]
     await callback.message.answer_photo(
         photo=p.photo,
         caption=product_caption(p),
-        reply_markup=product_page_kb(p.id, key, 0, len(products)),
+        reply_markup=product_page_kb(p.id, key, page, total),
     )
     await safe_delete(callback.message)
     await callback.answer()
@@ -96,13 +95,10 @@ async def change_page(callback: CallbackQuery):
         await callback.answer("دسته نامعتبر", show_alert=True)
         return
 
-    products = await get_products_by_category(key)
-    if not products:
+    p, total, page = await get_product_page(key, int(page))
+    if p is None:
         await callback.answer("محصولی پیدا نشد", show_alert=True)
         return
-
-    page = int(page) % len(products)
-    p = products[page]
     try:
         await callback.message.edit_media(
             media=InputMediaPhoto(media=p.photo, caption=product_caption(p)),
