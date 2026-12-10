@@ -2,12 +2,15 @@ from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message, InputMediaPhoto
-
-from database import get_products_by_category
-
 from aiogram.exceptions import TelegramBadRequest
-from keyboards import CATEGORIES, main_menu_kb, product_page_kb
 from utils import safe_delete
+from config import SUPPORT_USERNAME
+from database import STATUSES, get_products_by_category, get_user_orders
+from keyboards import (
+    BTN_ORDERS, BTN_PRODUCTS, BTN_SUPPORT, CATEGORIES, main_menu_kb,
+    my_orders_kb, product_page_kb, reply_menu_kb,
+)
+
 
 router = Router()
 
@@ -20,9 +23,10 @@ def product_caption(p) -> str:
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(
-        "سلام! به فروشگاه اکسسوری خوش اومدی 💍\nیه دسته رو انتخاب کن:",
-        reply_markup=main_menu_kb(),
+        "سلام! به فروشگاه اکسسوری خوش اومدی 💍",
+        reply_markup=reply_menu_kb(),
     )
+    await message.answer("یه دسته رو انتخاب کن:", reply_markup=main_menu_kb())
 
 
 @router.message(Command("cancel"))
@@ -30,6 +34,38 @@ async def cancel(message: Message, state: FSMContext):
     await state.clear()
     await message.answer("عملیات لغو شد.")
 
+
+@router.message(F.text == BTN_PRODUCTS)
+async def menu_products(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("یه دسته رو انتخاب کن:", reply_markup=main_menu_kb())
+
+
+@router.message(F.text == BTN_ORDERS)
+async def my_orders(message: Message, state: FSMContext):
+    await state.clear()
+    orders = await get_user_orders(message.from_user.id)
+    if not orders:
+        await message.answer("هنوز سفارشی ثبت نکردی.")
+        return
+
+    lines = [
+        f"#{o.id} | {o.total:,} تومان | {STATUSES[o.status]}" for o in orders
+    ]
+    await message.answer(
+        "📦 سفارش‌های اخیر تو:\n\n" + "\n".join(lines),
+        reply_markup=my_orders_kb(orders),
+    )
+
+
+@router.message(F.text == BTN_SUPPORT)
+async def support(message: Message, state: FSMContext):
+    await state.clear()
+    if SUPPORT_USERNAME:
+        await message.answer(f"برای ارتباط با پشتیبانی پیام بده به: @{SUPPORT_USERNAME}")
+    else:
+        await message.answer("پشتیبانی به‌زودی فعال می‌شه.")
+        
 
 @router.callback_query(F.data.startswith("category:"))
 async def show_category(callback: CallbackQuery):

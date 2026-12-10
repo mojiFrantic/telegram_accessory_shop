@@ -2,8 +2,10 @@ from aiogram import F, Router
 from aiogram.types import CallbackQuery
 
 from database import add_to_cart, clear_cart, get_cart, remove_from_cart
-from keyboards import cart_kb
 from aiogram.exceptions import TelegramBadRequest
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, Message
+from keyboards import BTN_CART, cart_kb
 
 router = Router()
 
@@ -31,6 +33,13 @@ async def show_cart(callback: CallbackQuery):
     await callback.message.answer(text, reply_markup=kb)
     await callback.answer()
 
+
+@router.message(F.text == BTN_CART)
+async def menu_cart(message: Message, state: FSMContext):
+    await state.clear()
+    text, kb = await render_cart(message.from_user.id)
+    await message.answer(text, reply_markup=kb)
+    
 
 @router.callback_query(F.data.startswith("add:"))
 async def add_item(callback: CallbackQuery):

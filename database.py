@@ -208,3 +208,14 @@ async def delete_product(product_id: int):
         await session.delete(product)
         await session.commit()
         return True
+
+
+async def get_user_orders(user_id: int, limit: int = 10):
+    async with async_session() as session:
+        result = await session.scalars(
+            select(Order)
+            .where(Order.user_id == user_id)
+            .order_by(Order.id.desc())
+            .limit(limit)
+        )
+        return list(result)

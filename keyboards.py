@@ -1,6 +1,7 @@
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from database import STATUSES
-from aiogram.types import InlineKeyboardButton
+from aiogram.types import InlineKeyboardButton, KeyboardButton, ReplyKeyboardMarkup
+
 
 CATEGORIES = {
     "necklace": "گردنبند 📿",
@@ -114,4 +115,32 @@ def receipt_review_kb(order_id: int):
     builder.button(text="✅ تأیید پرداخت", callback_data=f"payok:{order_id}")
     builder.button(text="❌ رد رسید", callback_data=f"payno:{order_id}")
     builder.adjust(2)
+    return builder.as_markup()
+
+
+BTN_PRODUCTS = "🛍 محصولات"
+BTN_CART = "🛒 سبد خرید"
+BTN_ORDERS = "📦 سفارش‌های من"
+BTN_SUPPORT = "☎️ پشتیبانی"
+
+
+def reply_menu_kb():
+    return ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text=BTN_PRODUCTS), KeyboardButton(text=BTN_CART)],
+            [KeyboardButton(text=BTN_ORDERS), KeyboardButton(text=BTN_SUPPORT)],
+        ],
+        resize_keyboard=True,
+        is_persistent=True,
+    )
+
+
+def my_orders_kb(orders):
+    pending = [o for o in orders if o.status == "pending"]
+    if not pending:
+        return None
+    builder = InlineKeyboardBuilder()
+    for o in pending:
+        builder.button(text=f"💳 پرداخت سفارش #{o.id}", callback_data=f"pay:{o.id}")
+    builder.adjust(1)
     return builder.as_markup()
