@@ -3,7 +3,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from config import ADMIN_ID, CARD_NUMBER, CARD_OWNER
-from database import create_order, get_cart, get_order
+from database import OutOfStock, create_order, get_cart, get_order
 from keyboards import pay_kb, receipt_review_kb
 from states import OrderForm, PaymentForm
 from utils import to_english_digits
@@ -77,9 +77,17 @@ async def get_address(message: Message, state: FSMContext):
     
     await state.clear()
 
-    result = await create_order(
-        message.from_user.id, data["name"], data["phone"], message.text
-    )
+    try:
+        result = await create_order(
+            message.from_user.id, data["name"], data["phone"], message.text
+        )
+    except OutOfStock as e:
+        names = "\n".join(f"• {n}" for n in e.names)
+        await message.answer(
+            f"😔 موجودی این محصولات کافی نیست:\n{names}\n\n"
+            "از «🛒 سبد خرید» تعدادشون رو اصلاح کن و دوباره سفارش بده."
+        )
+        return
     if result is None:
         await message.answer("سبد خرید شما خالی است.")
         return

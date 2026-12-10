@@ -21,11 +21,14 @@ def main_menu_kb():
     return builder.as_markup()
 
 
-def product_page_kb(product_id: int, category: str, page: int, total: int):
+def product_page_kb(product_id: int, category: str, page: int, total: int, stock: int):
     builder = InlineKeyboardBuilder()
-    builder.row(
-        InlineKeyboardButton(text="➕ افزودن به سبد", callback_data=f"add:{product_id}")
-    )
+    if stock > 0:
+        builder.row(
+            InlineKeyboardButton(text="➕ افزودن به سبد", callback_data=f"add:{product_id}")
+        )
+    else:
+        builder.row(InlineKeyboardButton(text="❌ ناموجود", callback_data="noop"))
 
     if total > 1:
         builder.row(

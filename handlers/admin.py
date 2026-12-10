@@ -5,7 +5,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 import logging
 
-from config import ADMIN_ID, MAX_PRICE
+from config import ADMIN_ID, MAX_PRICE, MAX_STOCK
 from database import (
     STATUSES, add_product, delete_product, get_order, get_orders,
     get_products_by_category, set_order_status,
@@ -75,6 +75,9 @@ async def change_status(callback: CallbackQuery):
     result = await get_order(order_id)
     if result is None or status not in STATUSES:
         await callback.answer("خطا", show_alert=True)
+        return
+    if result[0].status == "canceled":
+        await callback.answer("سفارش لغو شده قابل تغییر نیست", show_alert=True)
         return
     if result[0].status == status:
         await callback.answer("این وضعیت از قبل ثبت شده")
@@ -160,6 +163,17 @@ async def product_price(message: Message, state: FSMContext,):
         await message.answer("قیمت معتبر نیست. فقط عدد بنویس (مثلاً 450000):")
         return
     await state.update_data(price=int(text))
+    await state.set_state(ProductForm.stock)
+    await message.answer("موجودی (تعداد) رو بنویس:")
+
+
+@router.message(ProductForm.stock, F.text)
+async def product_stock(message: Message, state: FSMContext):
+    text = to_english_digits(message.text).strip()
+    if not text.isdigit() or int(text) > MAX_STOCK:
+        await message.answer(f"عدد معتبر بنویس (۰ تا {MAX_STOCK}):")
+        return
+    await state.update_data(stock=int(text))
     await state.set_state(ProductForm.description)
     await message.answer("توضیحات محصول رو بنویس:")
 
@@ -181,6 +195,7 @@ async def product_photo(message: Message, state: FSMContext):
     await add_product(
         data["category"], data["name"], data["price"],
         data["description"], message.photo[-1].file_id,
+        stock=data["stock"],
     )
     await message.answer(f"✅ محصول «{data['name']}» اضافه شد.")
 

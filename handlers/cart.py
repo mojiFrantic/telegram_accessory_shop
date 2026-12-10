@@ -44,8 +44,18 @@ async def menu_cart(message: Message, state: FSMContext):
 @router.callback_query(F.data.startswith("add:"))
 async def add_item(callback: CallbackQuery):
     product_id = int(callback.data.split(":")[1])
-    await add_to_cart(callback.from_user.id, product_id)
-    await callback.answer("به سبد خرید اضافه شد ✅")
+    status, stock = await add_to_cart(callback.from_user.id, product_id)
+
+    if status == "ok":
+        await callback.answer("به سبد خرید اضافه شد ✅")
+    elif status == "out":
+        await callback.answer("😔 این محصول ناموجوده", show_alert=True)
+    elif status == "max":
+        await callback.answer(
+            f"فقط {stock} عدد موجوده و همه‌ش توی سبدته", show_alert=True
+        )
+    else:
+        await callback.answer("محصول پیدا نشد", show_alert=True)
 
 
 @router.callback_query(F.data.startswith("remove:"))

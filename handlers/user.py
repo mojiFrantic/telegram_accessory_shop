@@ -16,7 +16,12 @@ router = Router()
 
 
 def product_caption(p) -> str:
-    return f"{p.name}\n\n{p.description}\n\n💰 قیمت: {p.price:,} تومان"
+    text = f"{p.name}\n\n{p.description}\n\n💰 قیمت: {p.price:,} تومان"
+    if p.stock <= 0:
+        text += "\n❌ ناموجود"
+    elif p.stock <= 3:
+        text += f"\n⚠️ فقط {p.stock} عدد باقی مونده"
+    return text
 
 
 @router.message(CommandStart())
@@ -82,7 +87,7 @@ async def show_category(callback: CallbackQuery):
     await callback.message.answer_photo(
         photo=p.photo,
         caption=product_caption(p),
-        reply_markup=product_page_kb(p.id, key, page, total),
+        reply_markup=product_page_kb(p.id, key, page, total, p.stock),
     )
     await safe_delete(callback.message)
     await callback.answer()
@@ -102,7 +107,7 @@ async def change_page(callback: CallbackQuery):
     try:
         await callback.message.edit_media(
             media=InputMediaPhoto(media=p.photo, caption=product_caption(p)),
-            reply_markup=product_page_kb(p.id, key, page, len(products)),
+            reply_markup=product_page_kb(p.id, key, page, total, p.stock),
         )
     except TelegramBadRequest as e:
         if "message is not modified" not in str(e):

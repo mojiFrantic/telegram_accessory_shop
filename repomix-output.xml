@@ -63,66 +63,6 @@ utils.py
 <files>
 This section contains the contents of the repository's files.
 
-<file path="middlewares.py">
-import time
-from collections import defaultdict, deque
-from typing import Any, Awaitable, Callable
-
-from aiogram import BaseMiddleware
-from aiogram.types import CallbackQuery, Message, TelegramObject
-
-
-class ThrottlingMiddleware(BaseMiddleware):
-    def __init__(self, limit: int = 10, window: float = 5.0, exempt_ids=()):
-        self.limit = limit
-        self.window = window
-        self.exempt = set(exempt_ids)
-        self.hits = defaultdict(deque)  # user_id -> زمان رویدادهای اخیر
-        self.warned = {}                # user_id -> زمان آخرین هشدار
-
-    async def __call__(
-        self,
-        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
-        event: TelegramObject,
-        data: dict[str, Any],
-    ) -> Any:
-        user = data.get("event_from_user")
-        if user is None or user.id in self.exempt:
-            return await handler(event, data)
-
-        now = time.monotonic()
-        if len(self.hits) > 5000:
-            self._cleanup(now)
-
-        q = self.hits[user.id]
-        while q and now - q[0] > self.window:
-            q.popleft()
-
-        if len(q) >= self.limit:
-            await self._reject(event, user.id, now)
-            return  # رویداد دور ریخته می‌شه و به handler نمی‌رسه
-
-        q.append(now)
-        return await handler(event, data)
-
-    async def _reject(self, event: TelegramObject, user_id: int, now: float):
-        first_warning = now - self.warned.get(user_id, 0.0) >= self.window
-        if first_warning:
-            self.warned[user_id] = now
-
-        if isinstance(event, CallbackQuery):
-            # جواب دادن الزامیه تا لودینگ دکمه تموم بشه
-            await event.answer("⏳ یه کم آروم‌تر!" if first_warning else None)
-        elif isinstance(event, Message) and first_warning:
-            await event.answer("⏳ یه کم آروم‌تر لطفاً.")
-
-    def _cleanup(self, now: float):
-        for uid in [u for u, q in self.hits.items() if not q or now - q[-1] > self.window]:
-            del self.hits[uid]
-        for uid in [u for u, t in self.warned.items() if now - t > self.window]:
-            del self.warned[uid]
-</file>
-
 <file path="handlers/__init__.py">
 
 </file>
@@ -135,7 +75,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 import logging
 
-from config import ADMIN_ID, MAX_PRICE
+from config import ADMIN_ID, MAX_PRICE, MAX_STOCK
 from database import (
     STATUSES, add_product, delete_product, get_order, get_orders,
     get_products_by_category, set_order_status,
@@ -205,6 +145,9 @@ async def change_status(callback: CallbackQuery):
     result = await get_order(order_id)
     if result is None or status not in STATUSES:
         await callback.answer("خطا", show_alert=True)
+        return
+    if result[0].status == "canceled":
+        await callback.answer("سفارش لغو شده قابل تغییر نیست", show_alert=True)
         return
     if result[0].status == status:
         await callback.answer("این وضعیت از قبل ثبت شده")
@@ -290,6 +233,17 @@ async def product_price(message: Message, state: FSMContext,):
         await message.answer("قیمت معتبر نیست. فقط عدد بنویس (مثلاً 450000):")
         return
     await state.update_data(price=int(text))
+    await state.set_state(ProductForm.stock)
+    await message.answer("موجودی (تعداد) رو بنویس:")
+
+
+@router.message(ProductForm.stock, F.text)
+async def product_stock(message: Message, state: FSMContext):
+    text = to_english_digits(message.text).strip()
+    if not text.isdigit() or int(text) > MAX_STOCK:
+        await message.answer(f"عدد معتبر بنویس (۰ تا {MAX_STOCK}):")
+        return
+    await state.update_data(stock=int(text))
     await state.set_state(ProductForm.description)
     await message.answer("توضیحات محصول رو بنویس:")
 
@@ -311,6 +265,7 @@ async def product_photo(message: Message, state: FSMContext):
     await add_product(
         data["category"], data["name"], data["price"],
         data["description"], message.photo[-1].file_id,
+        stock=data["stock"],
     )
     await message.answer(f"✅ محصول «{data['name']}» اضافه شد.")
 
@@ -373,13 +328,218 @@ async def approve_payment(callback: CallbackQuery):
     await callback.answer("تأیید شد")
 </file>
 
+<file path=".gitattributes">
+# Auto detect text files and perform LF normalization
+* text=auto
+</file>
+
+<file path="LICENSE">
+MIT License
+
+Copyright (c) 2026 Frantic
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+</file>
+
+<file path="middlewares.py">
+import time
+from collections import defaultdict, deque
+from typing import Any, Awaitable, Callable
+
+from aiogram import BaseMiddleware
+from aiogram.types import CallbackQuery, Message, TelegramObject
+
+
+class ThrottlingMiddleware(BaseMiddleware):
+    def __init__(self, limit=10, window=5.0, block_time=10.0, exempt_ids=()):
+        self.limit = limit
+        self.window = window
+        self.block_time = block_time
+        self.exempt = set(exempt_ids)
+        self.hits = defaultdict(deque)   # user_id -> زمان رویدادهای اخیر
+        self.blocked_until = {}          # user_id -> زمان پایان بلاک
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        user = data.get("event_from_user")
+        if user is None or user.id in self.exempt:
+            return await handler(event, data)
+
+        now = time.monotonic()
+        if len(self.hits) + len(self.blocked_until) > 5000:
+            self._cleanup(now)
+
+        # کاربر الان بلاکه: بی‌صدا نادیده بگیر
+        if now < self.blocked_until.get(user.id, 0.0):
+            await self._drop(event)
+            return
+
+        q = self.hits[user.id]
+        while q and now - q[0] > self.window:
+            q.popleft()
+
+        if len(q) >= self.limit:
+            self.blocked_until[user.id] = now + self.block_time
+            q.clear()
+            await self._warn(event)
+            return
+
+        q.append(now)
+        return await handler(event, data)
+
+    async def _warn(self, event: TelegramObject):
+        text = f"⏳ خیلی سریع بود! تا {int(self.block_time)} ثانیه پیام‌هات نادیده گرفته می‌شن."
+        if isinstance(event, CallbackQuery):
+            await event.answer(text, show_alert=True)
+        elif isinstance(event, Message):
+            await event.answer(text)
+
+    async def _drop(self, event: TelegramObject):
+        if isinstance(event, CallbackQuery):
+            await event.answer()  # فقط برای تموم شدن لودینگ دکمه
+
+    def _cleanup(self, now: float):
+        for uid in [u for u, q in self.hits.items() if not q or now - q[-1] > self.window]:
+            del self.hits[uid]
+        for uid in [u for u, t in self.blocked_until.items() if now >= t]:
+            del self.blocked_until[uid]
+</file>
+
+<file path="README.md">
+# telegram_accessory_shop
+accessory bot in telegram for example
+</file>
+
+<file path="states.py">
+from aiogram.fsm.state import State, StatesGroup
+
+class ProductForm(StatesGroup):
+    name = State()
+    price = State()
+    stock = State()
+    description = State()
+    photo = State()
+
+
+class PaymentForm(StatesGroup):
+    receipt = State()
+
+
+class OrderForm(StatesGroup):
+    name = State()
+    phone = State()
+    address = State()
+</file>
+
+<file path="handlers/cart.py">
+from aiogram import F, Router
+from aiogram.types import CallbackQuery
+
+from database import add_to_cart, clear_cart, get_cart, remove_from_cart
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, Message
+from keyboards import BTN_CART, cart_kb
+
+router = Router()
+
+
+async def render_cart(user_id: int):
+    items = await get_cart(user_id)
+    if not items:
+        return "سبد خرید شما خالی است", None
+
+    lines = []
+    total = 0
+    for item, product in items:
+        subtotal = product.price * item.quantity
+        total += subtotal
+        lines.append(f"• {product.name} × {item.quantity} = {subtotal:,} تومان")
+
+    text = "🛒 سبد خرید شما:\n\n" + "\n".join(lines)
+    text += f"\n\n💰 جمع کل: {total:,} تومان"
+    return text, cart_kb(items)
+
+
+@router.callback_query(F.data == "cart")
+async def show_cart(callback: CallbackQuery):
+    text, kb = await render_cart(callback.from_user.id)
+    await callback.message.answer(text, reply_markup=kb)
+    await callback.answer()
+
+
+@router.message(F.text == BTN_CART)
+async def menu_cart(message: Message, state: FSMContext):
+    await state.clear()
+    text, kb = await render_cart(message.from_user.id)
+    await message.answer(text, reply_markup=kb)
+    
+
+@router.callback_query(F.data.startswith("add:"))
+async def add_item(callback: CallbackQuery):
+    product_id = int(callback.data.split(":")[1])
+    status, stock = await add_to_cart(callback.from_user.id, product_id)
+
+    if status == "ok":
+        await callback.answer("به سبد خرید اضافه شد ✅")
+    elif status == "out":
+        await callback.answer("😔 این محصول ناموجوده", show_alert=True)
+    elif status == "max":
+        await callback.answer(
+            f"فقط {stock} عدد موجوده و همه‌ش توی سبدته", show_alert=True
+        )
+    else:
+        await callback.answer("محصول پیدا نشد", show_alert=True)
+
+
+@router.callback_query(F.data.startswith("remove:"))
+async def remove_item(callback: CallbackQuery):
+    product_id = int(callback.data.split(":")[1])
+    await remove_from_cart(callback.from_user.id, product_id)
+
+    text, kb = await render_cart(callback.from_user.id)
+    try:
+        await callback.message.edit_text(text, reply_markup=kb)
+    except TelegramBadRequest as e:
+        if "message is not modified" not in str(e):
+            raise
+    await callback.answer("حذف شد")
+
+
+@router.callback_query(F.data == "clear_cart")
+async def clear_user_cart(callback: CallbackQuery):
+    await clear_cart(callback.from_user.id)
+    await callback.message.answer("سبد خرید خالی شد 🗑")
+    await callback.answer()
+</file>
+
 <file path="handlers/order.py">
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 
 from config import ADMIN_ID, CARD_NUMBER, CARD_OWNER
-from database import create_order, get_cart, get_order
+from database import OutOfStock, create_order, get_cart, get_order
 from keyboards import pay_kb, receipt_review_kb
 from states import OrderForm, PaymentForm
 from utils import to_english_digits
@@ -453,9 +613,17 @@ async def get_address(message: Message, state: FSMContext):
     
     await state.clear()
 
-    result = await create_order(
-        message.from_user.id, data["name"], data["phone"], message.text
-    )
+    try:
+        result = await create_order(
+            message.from_user.id, data["name"], data["phone"], message.text
+        )
+    except OutOfStock as e:
+        names = "\n".join(f"• {n}" for n in e.names)
+        await message.answer(
+            f"😔 موجودی این محصولات کافی نیست:\n{names}\n\n"
+            "از «🛒 سبد خرید» تعدادشون رو اصلاح کن و دوباره سفارش بده."
+        )
+        return
     if result is None:
         await message.answer("سبد خرید شما خالی است.")
         return
@@ -525,132 +693,6 @@ async def get_receipt(message: Message, state: FSMContext):
 @router.message(PaymentForm.receipt)
 async def receipt_invalid(message: Message):
     await message.answer("لطفاً عکس رسید رو بفرست (نه متن یا فایل).")
-</file>
-
-<file path=".gitattributes">
-# Auto detect text files and perform LF normalization
-* text=auto
-</file>
-
-<file path="LICENSE">
-MIT License
-
-Copyright (c) 2026 Frantic
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-</file>
-
-<file path="README.md">
-# telegram_accessory_shop
-accessory bot in telegram for example
-</file>
-
-<file path="states.py">
-from aiogram.fsm.state import State, StatesGroup
-
-class ProductForm(StatesGroup):
-    name = State()
-    price = State()
-    description = State()
-    photo = State()
-
-
-class PaymentForm(StatesGroup):
-    receipt = State()
-
-
-class OrderForm(StatesGroup):
-    name = State()
-    phone = State()
-    address = State()
-</file>
-
-<file path="handlers/cart.py">
-from aiogram import F, Router
-from aiogram.types import CallbackQuery
-
-from database import add_to_cart, clear_cart, get_cart, remove_from_cart
-from aiogram.exceptions import TelegramBadRequest
-from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
-from keyboards import BTN_CART, cart_kb
-
-router = Router()
-
-
-async def render_cart(user_id: int):
-    items = await get_cart(user_id)
-    if not items:
-        return "سبد خرید شما خالی است", None
-
-    lines = []
-    total = 0
-    for item, product in items:
-        subtotal = product.price * item.quantity
-        total += subtotal
-        lines.append(f"• {product.name} × {item.quantity} = {subtotal:,} تومان")
-
-    text = "🛒 سبد خرید شما:\n\n" + "\n".join(lines)
-    text += f"\n\n💰 جمع کل: {total:,} تومان"
-    return text, cart_kb(items)
-
-
-@router.callback_query(F.data == "cart")
-async def show_cart(callback: CallbackQuery):
-    text, kb = await render_cart(callback.from_user.id)
-    await callback.message.answer(text, reply_markup=kb)
-    await callback.answer()
-
-
-@router.message(F.text == BTN_CART)
-async def menu_cart(message: Message, state: FSMContext):
-    await state.clear()
-    text, kb = await render_cart(message.from_user.id)
-    await message.answer(text, reply_markup=kb)
-    
-
-@router.callback_query(F.data.startswith("add:"))
-async def add_item(callback: CallbackQuery):
-    product_id = int(callback.data.split(":")[1])
-    await add_to_cart(callback.from_user.id, product_id)
-    await callback.answer("به سبد خرید اضافه شد ✅")
-
-
-@router.callback_query(F.data.startswith("remove:"))
-async def remove_item(callback: CallbackQuery):
-    product_id = int(callback.data.split(":")[1])
-    await remove_from_cart(callback.from_user.id, product_id)
-
-    text, kb = await render_cart(callback.from_user.id)
-    try:
-        await callback.message.edit_text(text, reply_markup=kb)
-    except TelegramBadRequest as e:
-        if "message is not modified" not in str(e):
-            raise
-    await callback.answer("حذف شد")
-
-
-@router.callback_query(F.data == "clear_cart")
-async def clear_user_cart(callback: CallbackQuery):
-    await clear_cart(callback.from_user.id)
-    await callback.message.answer("سبد خرید خالی شد 🗑")
-    await callback.answer()
 </file>
 
 <file path="utils.py">
@@ -906,7 +948,12 @@ router = Router()
 
 
 def product_caption(p) -> str:
-    return f"{p.name}\n\n{p.description}\n\n💰 قیمت: {p.price:,} تومان"
+    text = f"{p.name}\n\n{p.description}\n\n💰 قیمت: {p.price:,} تومان"
+    if p.stock <= 0:
+        text += "\n❌ ناموجود"
+    elif p.stock <= 3:
+        text += f"\n⚠️ فقط {p.stock} عدد باقی مونده"
+    return text
 
 
 @router.message(CommandStart())
@@ -972,7 +1019,7 @@ async def show_category(callback: CallbackQuery):
     await callback.message.answer_photo(
         photo=p.photo,
         caption=product_caption(p),
-        reply_markup=product_page_kb(p.id, key, page, total),
+        reply_markup=product_page_kb(p.id, key, page, total, p.stock),
     )
     await safe_delete(callback.message)
     await callback.answer()
@@ -992,7 +1039,7 @@ async def change_page(callback: CallbackQuery):
     try:
         await callback.message.edit_media(
             media=InputMediaPhoto(media=p.photo, caption=product_caption(p)),
-            reply_markup=product_page_kb(p.id, key, page, len(products)),
+            reply_markup=product_page_kb(p.id, key, page, total, p.stock),
         )
     except TelegramBadRequest as e:
         if "message is not modified" not in str(e):
@@ -1032,6 +1079,7 @@ CARD_OWNER = os.getenv("CARD_OWNER", "")
 PROXY_URL = os.getenv("PROXY_URL")
 
 MAX_PRICE = 1_000_000_000
+MAX_STOCK = 10_000
 </file>
 
 <file path="keyboards.py">
@@ -1058,11 +1106,14 @@ def main_menu_kb():
     return builder.as_markup()
 
 
-def product_page_kb(product_id: int, category: str, page: int, total: int):
+def product_page_kb(product_id: int, category: str, page: int, total: int, stock: int):
     builder = InlineKeyboardBuilder()
-    builder.row(
-        InlineKeyboardButton(text="➕ افزودن به سبد", callback_data=f"add:{product_id}")
-    )
+    if stock > 0:
+        builder.row(
+            InlineKeyboardButton(text="➕ افزودن به سبد", callback_data=f"add:{product_id}")
+        )
+    else:
+        builder.row(InlineKeyboardButton(text="❌ ناموجود", callback_data="noop"))
 
     if total > 1:
         builder.row(
@@ -1187,9 +1238,8 @@ def my_orders_kb(orders):
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from datetime import datetime
-from sqlalchemy import ForeignKey, event, func, select, text
 from sqlalchemy.dialects.sqlite import insert
-
+from sqlalchemy import ForeignKey, event, func, select, text, update
 
 STATUSES = {
     "pending": "⏳ در انتظار",
@@ -1202,6 +1252,11 @@ STATUSES = {
 
 engine = create_async_engine("sqlite+aiosqlite:///shop.db")
 async_session = async_sessionmaker(engine, expire_on_commit=False)
+
+
+class OutOfStock(Exception):
+    def __init__(self, names):
+        self.names = names
 
 
 @event.listens_for(engine.sync_engine, "connect")
@@ -1222,6 +1277,7 @@ class Product(Base):
     category: Mapped[str]
     name: Mapped[str]
     price: Mapped[int]
+    stock: Mapped[int] = mapped_column(default=0)
     description: Mapped[str]
     photo: Mapped[str]
 
@@ -1253,6 +1309,7 @@ class OrderItem(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"))
+    product_id: Mapped[int | None] = mapped_column(default=None)    
     product_name: Mapped[str]
     price: Mapped[int]
     quantity: Mapped[int]
@@ -1266,6 +1323,13 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_order_items_order ON order_items (order_id)",
 ]
 
+
+async def add_column_if_missing(conn, table: str, column: str, ddl: str):
+    cols = (await conn.execute(text(f"PRAGMA table_info({table})"))).all()
+    if column not in [c[1] for c in cols]:
+        await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
+
+
 # اگه قبل از قید یکتایی ردیف تکراری ساخته شده باشه، فقط اولی می‌مونه
 DEDUP_CART = """
 DELETE FROM cart_items WHERE id NOT IN (
@@ -1277,6 +1341,8 @@ DELETE FROM cart_items WHERE id NOT IN (
 async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await add_column_if_missing(conn, "products", "stock", "INTEGER NOT NULL DEFAULT 10")
+        await add_column_if_missing(conn, "order_items", "product_id", "INTEGER")        
         await conn.execute(text(DEDUP_CART))
         for stmt in INDEXES:
             await conn.execute(text(stmt))
@@ -1313,6 +1379,20 @@ async def get_product_page(category: str, page: int):
 
 async def add_to_cart(user_id: int, product_id: int):
     async with async_session() as session:
+        product = await session.get(Product, product_id)
+        if product is None:
+            return "missing", 0
+        if product.stock <= 0:
+            return "out", 0
+
+        current = await session.scalar(
+            select(CartItem.quantity).where(
+                CartItem.user_id == user_id, CartItem.product_id == product_id
+            )
+        ) or 0
+        if current >= product.stock:
+            return "max", product.stock
+
         stmt = insert(CartItem).values(
             user_id=user_id, product_id=product_id, quantity=1
         )
@@ -1322,7 +1402,8 @@ async def add_to_cart(user_id: int, product_id: int):
         )
         await session.execute(stmt)
         await session.commit()
-
+        return "ok", product.stock
+    
 
 async def get_cart(user_id: int):
     async with async_session() as session:
@@ -1371,18 +1452,31 @@ async def create_order(user_id: int, name: str, phone: str, address: str):
 
         if not rows:
             return None
+        
+        short = []
 
+        for cart_item, product in rows:
+            session.add(OrderItem(
+                order_id=order.id, product_id=product.id,
+                product_name=product.name, price=product.price,
+                quantity=cart_item.quantity,
+            ))
+
+        if short:
+            raise OutOfStock(short)
         items = [(p.name, p.price, c.quantity) for c, p in rows]
         total = sum(price * qty for _, price, qty in items)
 
         order = Order(user_id=user_id, name=name, phone=phone,
                       address=address, total=total)
         session.add(order)
+
         await session.flush()  # برای اینکه order.id ساخته بشه
 
         for product_name, price, qty in items:
             session.add(OrderItem(order_id=order.id, product_name=product_name,
                                   price=price, quantity=qty))
+       
         for cart_item, _ in rows:
             await session.delete(cart_item)
 
@@ -1414,15 +1508,30 @@ async def set_order_status(order_id: int, status: str):
         order = await session.get(Order, order_id)
         if not order:
             return None
+        
+        if status == "canceled" and order.status != "canceled":
+            items = await session.scalars(
+                select(OrderItem).where(
+                    OrderItem.order_id == order_id,
+                    OrderItem.product_id.is_not(None),
+                )
+            )
+            for item in items:
+                await session.execute(
+                    update(Product)
+                    .where(Product.id == item.product_id)
+                    .values(stock=Product.stock + item.quantity)
+                )
+
         order.status = status
         await session.commit()
         return order
 
 
-async def add_product(category, name, price, description, photo):
+async def add_product(category, name, price, description, photo, stock=0):
     async with async_session() as session:
         session.add(Product(category=category, name=name, price=price,
-                            description=description, photo=photo))
+                            description=description, photo=photo, stock=stock))
         await session.commit()
 
 

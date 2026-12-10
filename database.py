@@ -1,9 +1,8 @@
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from datetime import datetime
-from sqlalchemy import ForeignKey, event, func, select, text
 from sqlalchemy.dialects.sqlite import insert
-
+from sqlalchemy import ForeignKey, event, func, select, text, update
 
 STATUSES = {
     "pending": "⏳ در انتظار",
@@ -16,6 +15,11 @@ STATUSES = {
 
 engine = create_async_engine("sqlite+aiosqlite:///shop.db")
 async_session = async_sessionmaker(engine, expire_on_commit=False)
+
+
+class OutOfStock(Exception):
+    def __init__(self, names):
+        self.names = names
 
 
 @event.listens_for(engine.sync_engine, "connect")
@@ -36,6 +40,7 @@ class Product(Base):
     category: Mapped[str]
     name: Mapped[str]
     price: Mapped[int]
+    stock: Mapped[int] = mapped_column(default=0)
     description: Mapped[str]
     photo: Mapped[str]
 
@@ -67,6 +72,7 @@ class OrderItem(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     order_id: Mapped[int] = mapped_column(ForeignKey("orders.id"))
+    product_id: Mapped[int | None] = mapped_column(default=None)    
     product_name: Mapped[str]
     price: Mapped[int]
     quantity: Mapped[int]
@@ -80,6 +86,13 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_order_items_order ON order_items (order_id)",
 ]
 
+
+async def add_column_if_missing(conn, table: str, column: str, ddl: str):
+    cols = (await conn.execute(text(f"PRAGMA table_info({table})"))).all()
+    if column not in [c[1] for c in cols]:
+        await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
+
+
 # اگه قبل از قید یکتایی ردیف تکراری ساخته شده باشه، فقط اولی می‌مونه
 DEDUP_CART = """
 DELETE FROM cart_items WHERE id NOT IN (
@@ -91,6 +104,8 @@ DELETE FROM cart_items WHERE id NOT IN (
 async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await add_column_if_missing(conn, "products", "stock", "INTEGER NOT NULL DEFAULT 10")
+        await add_column_if_missing(conn, "order_items", "product_id", "INTEGER")        
         await conn.execute(text(DEDUP_CART))
         for stmt in INDEXES:
             await conn.execute(text(stmt))
@@ -127,6 +142,20 @@ async def get_product_page(category: str, page: int):
 
 async def add_to_cart(user_id: int, product_id: int):
     async with async_session() as session:
+        product = await session.get(Product, product_id)
+        if product is None:
+            return "missing", 0
+        if product.stock <= 0:
+            return "out", 0
+
+        current = await session.scalar(
+            select(CartItem.quantity).where(
+                CartItem.user_id == user_id, CartItem.product_id == product_id
+            )
+        ) or 0
+        if current >= product.stock:
+            return "max", product.stock
+
         stmt = insert(CartItem).values(
             user_id=user_id, product_id=product_id, quantity=1
         )
@@ -136,7 +165,8 @@ async def add_to_cart(user_id: int, product_id: int):
         )
         await session.execute(stmt)
         await session.commit()
-
+        return "ok", product.stock
+    
 
 async def get_cart(user_id: int):
     async with async_session() as session:
@@ -185,18 +215,31 @@ async def create_order(user_id: int, name: str, phone: str, address: str):
 
         if not rows:
             return None
+        
+        short = []
 
+        for cart_item, product in rows:
+            session.add(OrderItem(
+                order_id=order.id, product_id=product.id,
+                product_name=product.name, price=product.price,
+                quantity=cart_item.quantity,
+            ))
+
+        if short:
+            raise OutOfStock(short)
         items = [(p.name, p.price, c.quantity) for c, p in rows]
         total = sum(price * qty for _, price, qty in items)
 
         order = Order(user_id=user_id, name=name, phone=phone,
                       address=address, total=total)
         session.add(order)
+
         await session.flush()  # برای اینکه order.id ساخته بشه
 
         for product_name, price, qty in items:
             session.add(OrderItem(order_id=order.id, product_name=product_name,
                                   price=price, quantity=qty))
+       
         for cart_item, _ in rows:
             await session.delete(cart_item)
 
@@ -228,15 +271,30 @@ async def set_order_status(order_id: int, status: str):
         order = await session.get(Order, order_id)
         if not order:
             return None
+        
+        if status == "canceled" and order.status != "canceled":
+            items = await session.scalars(
+                select(OrderItem).where(
+                    OrderItem.order_id == order_id,
+                    OrderItem.product_id.is_not(None),
+                )
+            )
+            for item in items:
+                await session.execute(
+                    update(Product)
+                    .where(Product.id == item.product_id)
+                    .values(stock=Product.stock + item.quantity)
+                )
+
         order.status = status
         await session.commit()
         return order
 
 
-async def add_product(category, name, price, description, photo):
+async def add_product(category, name, price, description, photo, stock=0):
     async with async_session() as session:
         session.add(Product(category=category, name=name, price=price,
-                            description=description, photo=photo))
+                            description=description, photo=photo, stock=stock))
         await session.commit()
 
 

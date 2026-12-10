@@ -15,3 +15,4 @@ CARD_OWNER = os.getenv("CARD_OWNER", "")
 PROXY_URL = os.getenv("PROXY_URL")
 
 MAX_PRICE = 1_000_000_000
+MAX_STOCK = 10_000
