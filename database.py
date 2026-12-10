@@ -215,32 +215,36 @@ async def create_order(user_id: int, name: str, phone: str, address: str):
 
         if not rows:
             return None
-        
+
+        # ۱) رزرو موجودی (اتمی)
         short = []
-
         for cart_item, product in rows:
-            session.add(OrderItem(
-                order_id=order.id, product_id=product.id,
-                product_name=product.name, price=product.price,
-                quantity=cart_item.quantity,
-            ))
-
+            result = await session.execute(
+                update(Product)
+                .where(Product.id == product.id, Product.stock >= cart_item.quantity)
+                .values(stock=Product.stock - cart_item.quantity)
+            )
+            if result.rowcount == 0:
+                short.append(product.name)
         if short:
             raise OutOfStock(short)
+
+        # ۲) ساخت سفارش
         items = [(p.name, p.price, c.quantity) for c, p in rows]
         total = sum(price * qty for _, price, qty in items)
 
         order = Order(user_id=user_id, name=name, phone=phone,
                       address=address, total=total)
         session.add(order)
-
         await session.flush()  # برای اینکه order.id ساخته بشه
 
-        for product_name, price, qty in items:
-            session.add(OrderItem(order_id=order.id, product_name=product_name,
-                                  price=price, quantity=qty))
-       
-        for cart_item, _ in rows:
+        # ۳) آیتم‌های سفارش و خالی کردن سبد
+        for cart_item, product in rows:
+            session.add(OrderItem(
+                order_id=order.id, product_id=product.id,
+                product_name=product.name, price=product.price,
+                quantity=cart_item.quantity,
+            ))
             await session.delete(cart_item)
 
         await session.commit()
