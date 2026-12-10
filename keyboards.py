@@ -165,11 +165,10 @@ def reply_menu_kb():
         keyboard=[
             [KeyboardButton(text=BTN_PRODUCTS), KeyboardButton(text=BTN_CART)],
             [KeyboardButton(text=BTN_ORDERS), KeyboardButton(text=BTN_SUPPORT)],
-            [KeyboardButton(text=BTN_ORDERS), KeyboardButton(text=BTN_SUPPORT)],
             [KeyboardButton(text=BTN_SEARCH)],
         ],
         resize_keyboard=True,
-        is_persistent=True,
+        input_field_placeholder="یه گزینه رو انتخاب کن...",
     )
 
 
