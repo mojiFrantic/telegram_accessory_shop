@@ -1,11 +1,10 @@
 import asyncio
 import logging
 from logging.handlers import RotatingFileHandler
-
+from middlewares import ThrottlingMiddleware
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.types import ErrorEvent
-
 import config
 from database import init_db
 from handlers import admin, cart, order, user
@@ -36,6 +35,11 @@ dp.include_router(user.router)
 dp.include_router(cart.router)
 dp.include_router(order.router)
 dp.include_router(admin.router)
+
+
+throttle = ThrottlingMiddleware(limit=10, window=5, block_time=10, exempt_ids=[config.ADMIN_ID])
+dp.message.outer_middleware(throttle)
+dp.callback_query.outer_middleware(throttle)
 
 
 @dp.error()

@@ -47,6 +47,9 @@ async def start_payment(callback: CallbackQuery, state: FSMContext):
 
 @router.message(OrderForm.name, F.text, ~F.text.startswith("/"))
 async def get_name(message: Message, state: FSMContext):
+    if len(message.text) > 100:
+        await message.answer("اسم خیلی طولانیه (حداکثر ۱۰۰ کاراکتر). دوباره بنویس:")
+        return
     await state.update_data(name=message.text)
     await state.set_state(OrderForm.phone)
     await message.answer("شماره تماس رو بنویس (مثلاً 09123456789):")
@@ -67,6 +70,11 @@ async def get_phone(message: Message, state: FSMContext):
 @router.message(OrderForm.address, F.text)
 async def get_address(message: Message, state: FSMContext):
     data = await state.get_data()
+
+    if len(message.text) > 500:
+        await message.answer("آدرس خیلی طولانیه (حداکثر ۵۰۰ کاراکتر). کوتاه‌ترش کن:")
+        return
+    
     await state.clear()
 
     result = await create_order(
